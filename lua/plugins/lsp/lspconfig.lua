@@ -1,155 +1,130 @@
+-- Server defaults come from nvim-lspconfig's lsp/*.lua; vim.lsp.config below only
+-- layers overrides on top. See :help lsp-config.
 return {
-	"neovim/nvim-lspconfig",
-	event = { "BufReadPre", "BufNewFile" },
-	dependencies = {
-		"hrsh7th/cmp-nvim-lsp",
-		{ "antosha417/nvim-lsp-file-operations", config = true },
-	},
-	config = function()
-		-- import lspconfig plugin
-		local lspconfig = require("lspconfig")
+  "neovim/nvim-lspconfig",
+  event = { "BufReadPre", "BufNewFile" },
+  dependencies = {
+    "hrsh7th/cmp-nvim-lsp",
+    { "antosha417/nvim-lsp-file-operations", config = true },
+  },
+  config = function()
+    vim.api.nvim_create_autocmd("LspAttach", {
+      group = vim.api.nvim_create_augroup("lsp_keymaps", { clear = true }),
+      callback = function(args)
+        local function map(mode, lhs, rhs, desc)
+          vim.keymap.set(mode, lhs, rhs, { buf = args.buf, silent = true, desc = desc })
+        end
 
-		-- import cmp-nvim-lsp plugin
-		local cmp_nvim_lsp = require("cmp_nvim_lsp")
+        map("n", "gR", "<cmd>Telescope lsp_references<CR>", "Show LSP references")
+        map("n", "gD", vim.lsp.buf.declaration, "Go to declaration")
+        map("n", "gd", "<cmd>Telescope lsp_definitions<CR>", "Show LSP definitions")
+        map("n", "gi", "<cmd>Telescope lsp_implementations<CR>", "Show LSP implementations")
+        map("n", "gt", "<cmd>Telescope lsp_type_definitions<CR>", "Show LSP type definitions")
+        map({ "n", "v" }, "<leader>ca", vim.lsp.buf.code_action, "See available code actions")
+        map("n", "<leader>rn", vim.lsp.buf.rename, "Smart rename")
+        map("n", "<leader>D", "<cmd>Telescope diagnostics bufnr=0<CR>", "Show buffer diagnostics")
+        map("n", "<leader>d", vim.diagnostic.open_float, "Show line diagnostics")
+        map("n", "<leader>rs", "<cmd>lsp restart<CR>", "Restart LSP")
+      end,
+    })
 
-		local keymap = vim.keymap -- for conciseness
+    vim.diagnostic.config({
+      virtual_text = true,
+      signs = {
+        text = {
+          [vim.diagnostic.severity.ERROR] = " ",
+          [vim.diagnostic.severity.WARN] = " ",
+          [vim.diagnostic.severity.HINT] = "󰠠 ",
+          [vim.diagnostic.severity.INFO] = " ",
+        },
+      },
+      -- the built-in [d and ]d open the float on the diagnostic they land on
+      jump = {
+        on_jump = function(diagnostic, bufnr)
+          if diagnostic then
+            vim.diagnostic.open_float({ bufnr = bufnr, scope = "cursor", focus = false })
+          end
+        end,
+      },
+    })
 
-		local opts = { noremap = true, silent = true }
-		local on_attach = function(_, bufnr)
-			opts.buffer = bufnr
+    -- one position encoding for every server, since tsc would pick UTF-8 and the rest UTF-16
+    local capabilities = vim.tbl_deep_extend("force", require("cmp_nvim_lsp").default_capabilities(), {
+      general = { positionEncodings = { "utf-16" } },
+    })
+    vim.lsp.config("*", { capabilities = capabilities })
 
-			-- set keybinds
-			opts.desc = "Show LSP references"
-			keymap.set("n", "gR", "<cmd>Telescope lsp_references<CR>", opts) -- show definition, references
+    -- A project gets exactly one TS server, picked by its installed TypeScript:
+    -- 7+ ships a native language server (tsc --lsp), older versions use ts_ls.
+    local function ts_root(bufnr)
+      return vim.fs.root(bufnr, { "bun.lock", "bun.lockb", "package-lock.json", "yarn.lock", "pnpm-lock.yaml" })
+    end
 
-			opts.desc = "Go to declaration"
-			keymap.set("n", "gD", vim.lsp.buf.declaration, opts) -- go to declaration
+    local function ts_major(root)
+      local ok, lines = pcall(vim.fn.readfile, root .. "/node_modules/typescript/package.json")
+      if not ok then
+        return 0
+      end
+      return tonumber(vim.json.decode(table.concat(lines, "\n")).version:match("^(%d+)")) or 0
+    end
 
-			opts.desc = "Show LSP definitions"
-			keymap.set("n", "gd", "<cmd>Telescope lsp_definitions<CR>", opts) -- show lsp definitions
+    vim.lsp.config("tsc", {
+      cmd = function(dispatchers, config)
+        local bin = config.root_dir .. "/node_modules/.bin/tsc"
+        return vim.lsp.rpc.start({ bin, "--lsp", "--stdio" }, dispatchers, { cwd = config.root_dir })
+      end,
+      root_dir = function(bufnr, on_dir)
+        local root = ts_root(bufnr)
+        if root and ts_major(root) >= 7 then
+          on_dir(root)
+        end
+      end,
+    })
 
-			opts.desc = "Show LSP implementations"
-			keymap.set("n", "gi", "<cmd>Telescope lsp_implementations<CR>", opts) -- show lsp implementations
+    vim.lsp.config("ts_ls", {
+      root_dir = function(bufnr, on_dir)
+        local root = ts_root(bufnr)
+        if root and ts_major(root) < 7 then
+          on_dir(root)
+        end
+      end,
+      settings = {
+        implicitProjectConfiguration = {
+          -- type-check js/ts files outside a jsconfig.json/tsconfig.json project
+          checkJs = true,
+        },
+      },
+    })
 
-			opts.desc = "Show LSP type definitions"
-			keymap.set("n", "gt", "<cmd>Telescope lsp_type_definitions<CR>", opts) -- show lsp type definitions
+    -- upstream turns typeAware on only when it finds .oxlintrc.json; MondayMadeMeals uses oxlint.config.ts
+    vim.lsp.config("oxlint", { settings = { typeAware = true } })
 
-			opts.desc = "See available code actions"
-			keymap.set({ "n", "v" }, "<leader>ca", vim.lsp.buf.code_action, opts) -- see available code actions, in visual mode will apply to selection
+    vim.lsp.config("intelephense", { filetypes = { "php" } })
+    vim.lsp.config("gopls", { filetypes = { "go", "gomod" } })
 
-			opts.desc = "Smart rename"
-			keymap.set("n", "<leader>rn", vim.lsp.buf.rename, opts) -- smart rename
+    vim.lsp.config("tailwindcss", {
+      settings = {
+        tailwindCSS = {
+          -- also complete class names inside these helper calls, not just class/className attributes
+          classFunctions = { "clsx", "cn", "cva", "twMerge", "tw" },
+        },
+      },
+    })
 
-			opts.desc = "Show buffer diagnostics"
-			keymap.set("n", "<leader>D", "<cmd>Telescope diagnostics bufnr=0<CR>", opts) -- show  diagnostics for file
+    vim.lsp.config("lua_ls", {
+      settings = {
+        Lua = {
+          diagnostics = { globals = { "vim" } },
+          workspace = {
+            library = {
+              [vim.fn.expand("$VIMRUNTIME/lua")] = true,
+              [vim.fn.stdpath("config") .. "/lua"] = true,
+            },
+          },
+        },
+      },
+    })
 
-			opts.desc = "Show line diagnostics"
-			keymap.set("n", "<leader>d", vim.diagnostic.open_float, opts) -- show diagnostics for line
-
-			opts.desc = "Go to previous diagnostic"
-			keymap.set("n", "[d", vim.diagnostic.goto_prev, opts) -- jump to previous diagnostic in buffer
-
-			opts.desc = "Go to next diagnostic"
-			keymap.set("n", "]d", vim.diagnostic.goto_next, opts) -- jump to next diagnostic in buffer
-
-			opts.desc = "Show documentation for what is under cursor"
-			keymap.set("n", "K", vim.lsp.buf.hover, opts) -- show documentation for what is under cursor
-
-			opts.desc = "Restart LSP"
-			keymap.set("n", "<leader>rs", ":LspRestart<CR>", opts) -- mapping to restart lsp if necessary
-		end
-
-		-- used to enable autocompletion (assign to every lsp server config)
-		local capabilities = cmp_nvim_lsp.default_capabilities()
-
-		-- Change the Diagnostic symbols in the sign column (gutter)
-		local signs = { Error = " ", Warn = " ", Hint = "󰠠 ", Info = " " }
-		for type, icon in pairs(signs) do
-			local hl = "DiagnosticSign" .. type
-			vim.fn.sign_define(hl, { text = icon, texthl = hl, numhl = "" })
-		end
-
-		-- configure html server
-		lspconfig["html"].setup({
-			capabilities = capabilities,
-			on_attach = on_attach,
-		})
-
-		-- configure typescript server with plugin
-		lspconfig["ts_ls"].setup({
-			capabilities = capabilities,
-			on_attach = on_attach,
-			settings = {
-				implicitProjectConfiguration = {
-					-- enable type checking of js/ts files; this is overwritten if project has a jsconfig.json/tsconfig.json file
-					-- @see: https://github.com/typescript-language-server/typescript-language-server/blob/master/docs/configuration.md/#workspacedidchangeconfiguration
-					checkJs = true,
-				},
-			},
-		})
-
-		lspconfig["intelephense"].setup({
-			capabilities = capabilities,
-			on_attach = on_attach,
-			filetypes = { "php" },
-		})
-
-		lspconfig["gopls"].setup({
-			capabilities = capabilities,
-			on_attach = on_attach,
-			filetypes = { "go", "gomod" },
-		})
-
-		-- configure tailwind server (only attaches in projects where tailwind is detected)
-		lspconfig["tailwindcss"].setup({
-			capabilities = capabilities,
-			on_attach = on_attach,
-			settings = {
-				tailwindCSS = {
-					-- also complete class names inside these helper calls, not just class/className attributes
-					classFunctions = { "clsx", "cn", "cva", "twMerge", "tw" },
-				},
-			},
-		})
-
-		-- configure lua server (with special settings)
-		lspconfig["lua_ls"].setup({
-			capabilities = capabilities,
-			on_attach = on_attach,
-			settings = { -- custom settings for lua
-				Lua = {
-					-- make the language server recognize "vim" global
-					diagnostics = {
-						globals = { "vim" },
-					},
-					workspace = {
-						-- make language server aware of runtime files
-						library = {
-							[vim.fn.expand("$VIMRUNTIME/lua")] = true,
-							[vim.fn.stdpath("config") .. "/lua"] = true,
-						},
-					},
-				},
-			},
-		})
-
-		-- configure typescript server with plugin
-		-- lspconfig["eslint"].setup({
-		-- 	capabilities = capabilities,
-		-- 	on_attach = on_attach,
-		-- })
-
-		-- -- configure css server
-		-- lspconfig["cssls"].setup({
-		-- 	capabilities = capabilities,
-		-- 	on_attach = on_attach,
-		-- })
-
-		-- configure emmet language server
-		-- lspconfig["emmet_ls"].setup({
-		-- 	capabilities = capabilities,
-		-- 	on_attach = on_attach,
-		-- 	filetypes = { "html", "typescriptreact", "javascriptreact", "css", "sass", "scss", "less", "svelte" },
-		-- })
-	end,
+    vim.lsp.enable({ "html", "tsc", "ts_ls", "oxlint", "intelephense", "gopls", "tailwindcss", "lua_ls" })
+  end,
 }
